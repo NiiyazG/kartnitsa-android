@@ -25,4 +25,11 @@ object PhotoStorage {
         if (!name.matches(Regex("card-[0-9a-f-]+\\.jpg"))) return
         File(File(context.filesDir, DIRECTORY), name).delete()
     }
+
+    fun existingNames(context: Context): Set<String> =
+        File(context.filesDir, DIRECTORY).listFiles()?.filter(File::isFile)?.map(File::getName)?.toSet().orEmpty()
+
+    fun deleteName(context: Context, name: String) {
+        if (name.matches(Regex("card-[0-9a-f-]+\\.jpg"))) File(File(context.filesDir, DIRECTORY), name).delete()
+    }
 }

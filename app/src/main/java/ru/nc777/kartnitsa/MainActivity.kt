@@ -76,7 +76,7 @@ fun KartnitsaApp(vm: MainViewModel = viewModel()) {
             if(snackbar.showSnackbar("Карта удалена", "Вернуть", duration=SnackbarDuration.Long)==SnackbarResult.ActionPerformed) {
                 vm.restore(card)
             } else {
-                PhotoCleanupPolicy.afterDelete(card.frontPhotoUri,card.backPhotoUri).forEach { PhotoStorage.deleteOwned(context=nav.context,uriValue=it) }
+                vm.finalizeDelete(card)
             }
         }
     }
@@ -220,6 +220,7 @@ fun KartnitsaApp(vm: MainViewModel = viewModel()) {
 @Composable private fun EditorScreen(id:Long,vm:MainViewModel,nav:NavHostController) {
     SecureWindowEffect()
     val context=LocalContext.current
+    val photoAccess=(context.applicationContext as KartnitsaApplication).photoAccessManager
     val state by vm.editorState.collectAsStateWithLifecycle()
     var errors by remember { mutableStateOf(ValidationResult()) }
     val busy by vm.busy.collectAsStateWithLifecycle()
@@ -233,35 +234,40 @@ fun KartnitsaApp(vm: MainViewModel = viewModel()) {
     val ready=state as? EditorState.Ready
     fun replacePhoto(frontSide:Boolean,newUri:String?):Boolean {
         val current=ready ?: return false
-        val oldUri=if(frontSide) current.draft.frontPhotoUri else current.draft.backPhotoUri
-        val originalUri=if(frontSide) current.original.frontPhotoUri else current.original.backPhotoUri
-        if(oldUri!=newUri && oldUri!=originalUri) PhotoStorage.deleteOwned(context,oldUri)
-        vm.updateDraft(if(frontSide) current.draft.copy(frontPhotoUri=newUri) else current.draft.copy(backPhotoUri=newUri))
+        if(!vm.updateDraft(if(frontSide) current.draft.copy(frontPhotoUri=newUri) else current.draft.copy(backPhotoUri=newUri))) return false
+        vm.reconcilePhotoAccess()
         return true
     }
     fun cleanupDraftPhotos() {
-        ready?.let { current->
-            PhotoCleanupPolicy.onDiscard(current.original.frontPhotoUri,current.draft.frontPhotoUri).forEach { PhotoStorage.deleteOwned(context,it) }
-            PhotoCleanupPolicy.onDiscard(current.original.backPhotoUri,current.draft.backPhotoUri).forEach { PhotoStorage.deleteOwned(context,it) }
-        }
-        pendingFrontUri?.let { PhotoStorage.deleteOwned(context,it) }
-        pendingBackUri?.let { PhotoStorage.deleteOwned(context,it) }
+        pendingFrontUri?.let { photoAccess.removePendingCapture(it);PhotoStorage.deleteOwned(context,it) }
+        pendingBackUri?.let { photoAccess.removePendingCapture(it);PhotoStorage.deleteOwned(context,it) }
     }
     fun leaveEditor(){cleanupDraftPhotos();vm.clearEditor();nav.popBackStack()}
     fun requestBack(){if(ready?.dirty==true)discardDialog=true else leaveEditor()}
     BackHandler(enabled=state is EditorState.Ready || pendingFrontUri!=null || pendingBackUri!=null){requestBack()}
     fun persist(uri:android.net.Uri?):String? {
         if(uri==null)return null
+        val uriString=uri.toString()
+        val alreadyPersisted=photoAccess.hasPersistedReadGrant(uriString)
+        if(!photoAccess.recordPendingGrant(uriString)) {
+            vm.showMessage("Не удалось сохранить постоянный доступ к фотографии")
+            return null
+        }
         return try {
             context.contentResolver.takePersistableUriPermission(uri,android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            uri.toString()
+            if(photoAccess.confirmGrant(uriString)) uriString else {
+                if(PhotoCleanupPolicy.shouldRollbackNewGrant(alreadyPersisted)) context.contentResolver.releasePersistableUriPermission(uri,android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                vm.showMessage("Не удалось сохранить постоянный доступ к фотографии")
+                null
+            }
         } catch(_:SecurityException){
+            photoAccess.cancelPendingGrant(uriString)
             vm.showMessage("Не удалось сохранить постоянный доступ к фотографии")
             null
         }
     }
-    val front=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){u->persist(u)?.let { replacePhoto(true,it) }}
-    val back=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){u->persist(u)?.let { replacePhoto(false,it) }}
+    val front=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){u->persist(u)?.let { if(!replacePhoto(true,it)) vm.reconcilePhotoAccess() }}
+    val back=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){u->persist(u)?.let { if(!replacePhoto(false,it)) vm.reconcilePhotoAccess() }}
     val scan=rememberLauncherForActivityResult(ScanContract()){result->
         if(result.contents!=null) ScanResultMapper.map(result.contents,result.formatName)
             .onSuccess { code->ready?.draft?.let { vm.updateDraft(it.copy(number=code.value,codeFormat=code.format)) };vm.showMessage("Код распознан") }
@@ -269,11 +275,13 @@ fun KartnitsaApp(vm: MainViewModel = viewModel()) {
     }
     val takeFront=rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()){success->
         val uri=pendingFrontUri.also { pendingFrontUri=null }
-        if(!success || uri==null || !replacePhoto(true,uri)) PhotoStorage.deleteOwned(context,uri)
+        if(success && uri!=null && replacePhoto(true,uri)) photoAccess.removePendingCapture(uri)
+        else { photoAccess.removePendingCapture(uri);PhotoStorage.deleteOwned(context,uri) }
     }
     val takeBack=rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()){success->
         val uri=pendingBackUri.also { pendingBackUri=null }
-        if(!success || uri==null || !replacePhoto(false,uri)) PhotoStorage.deleteOwned(context,uri)
+        if(success && uri!=null && replacePhoto(false,uri)) photoAccess.removePendingCapture(uri)
+        else { photoAccess.removePendingCapture(uri);PhotoStorage.deleteOwned(context,uri) }
     }
     fun launchCameraAction(action:CameraAction) {
         runCatching {
@@ -285,13 +293,13 @@ fun KartnitsaApp(vm: MainViewModel = viewModel()) {
                     setBeepEnabled(false)
                     setOrientationLocked(false)
                 })
-                CameraAction.FRONT_PHOTO -> PhotoStorage.createUri(context).also { pendingFrontUri=it.toString();takeFront.launch(it) }
-                CameraAction.BACK_PHOTO -> PhotoStorage.createUri(context).also { pendingBackUri=it.toString();takeBack.launch(it) }
+                CameraAction.FRONT_PHOTO -> PhotoStorage.createUri(context).also { pendingFrontUri=it.toString();check(photoAccess.addPendingCapture(it.toString()));takeFront.launch(it) }
+                CameraAction.BACK_PHOTO -> PhotoStorage.createUri(context).also { pendingBackUri=it.toString();check(photoAccess.addPendingCapture(it.toString()));takeBack.launch(it) }
             }
         }.onFailure {
             when(action) {
-                CameraAction.FRONT_PHOTO -> pendingFrontUri.also { pendingFrontUri=null }?.let { PhotoStorage.deleteOwned(context,it) }
-                CameraAction.BACK_PHOTO -> pendingBackUri.also { pendingBackUri=null }?.let { PhotoStorage.deleteOwned(context,it) }
+                CameraAction.FRONT_PHOTO -> pendingFrontUri.also { pendingFrontUri=null }?.let { photoAccess.removePendingCapture(it);PhotoStorage.deleteOwned(context,it) }
+                CameraAction.BACK_PHOTO -> pendingBackUri.also { pendingBackUri=null }?.let { photoAccess.removePendingCapture(it);PhotoStorage.deleteOwned(context,it) }
                 CameraAction.SCAN -> Unit
             }
             vm.showMessage("Камера недоступна")
@@ -314,8 +322,6 @@ fun KartnitsaApp(vm: MainViewModel = viewModel()) {
             Scaffold(topBar={TopAppBar({Text(if(id==0L)"Новая карта" else "Редактирование")},navigationIcon={IconButton(::requestBack){Icon(Icons.AutoMirrored.Filled.ArrowBack,"Назад")}},actions={TextButton(enabled=!busy,onClick={
                 errors=CardValidator.validate(d)
                 if(!errors.hasErrors) vm.save(d){saved->
-                    PhotoCleanupPolicy.afterSave(current.original.frontPhotoUri,d.frontPhotoUri).forEach { PhotoStorage.deleteOwned(context,it) }
-                    PhotoCleanupPolicy.afterSave(current.original.backPhotoUri,d.backPhotoUri).forEach { PhotoStorage.deleteOwned(context,it) }
                     pendingFrontUri=null;pendingBackUri=null
                     nav.navigate("detail/$saved"){popUpTo("list");launchSingleTop=true}
                 }

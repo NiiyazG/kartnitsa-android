@@ -45,12 +45,32 @@ object PhotoCleanupPolicy {
         }.getOrDefault(false)
     } == true
 
-    fun onDiscard(original: String?, draft: String?): List<String> =
-        listOfNotNull(draft?.takeIf { it != original && isOwned(it) })
+    fun unusedOwnedFiles(
+        existingNames: Set<String>,
+        referencedUris: Set<String>,
+        authority: String,
+    ): Set<String> {
+        val referencedNames = referencedUris.mapNotNull { value ->
+            runCatching { java.net.URI(value) }.getOrNull()?.takeIf {
+                it.scheme == "content" && it.authority == authority && it.path?.startsWith("/card_photos/") == true
+            }?.path?.substringAfterLast('/')
+        }.toSet()
+        return existingNames - referencedNames
+    }
 
-    fun afterSave(original: String?, saved: String?): List<String> =
-        listOfNotNull(original?.takeIf { it != saved && isOwned(it) })
+    fun unusedPersistedGrants(
+        persistedUris: Set<String>,
+        referencedUris: Set<String>,
+    ): Set<String> = persistedUris - referencedUris
 
-    fun afterDelete(front: String?, back: String?): List<String> =
-        listOfNotNull(front?.takeIf(::isOwned), back?.takeIf(::isOwned)).distinct()
+    fun shouldRollbackNewGrant(alreadyPersisted: Boolean): Boolean = !alreadyPersisted
+
+    fun retainUris(counts: Map<String, Int>, uris: Set<String>): Map<String, Int> =
+        counts.toMutableMap().apply { uris.forEach { u -> this[u] = (this[u] ?: 0) + 1 } }
+
+    fun releaseUris(counts: Map<String, Int>, uris: Set<String>): Map<String, Int> =
+        counts.toMutableMap().apply { uris.forEach { u -> val c = this[u] ?: 0; if (c <= 1) remove(u) else set(u, c - 1) } }
+
+    fun adoptablePersistedGrants(persistedUris: Set<String>, referencedUris: Set<String>): Set<String> =
+        persistedUris intersect referencedUris
 }

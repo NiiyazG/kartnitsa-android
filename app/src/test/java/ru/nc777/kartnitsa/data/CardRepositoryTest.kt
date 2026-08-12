@@ -38,6 +38,36 @@ class CardRepositoryTest {
         }.exceptionOrNull()
         assertTrue(failure is CardNotFoundException)
     }
+
+    @Test
+    fun `save import and explicit reconcile publish current references`() = runTest {
+        val dao = TrackingDao()
+        val snapshots = mutableListOf<Pair<Set<String>, Set<String>>>()
+        val repository = CardRepository(dao) { cards, retained ->
+            snapshots += cards.flatMap { listOfNotNull(it.frontPhotoUri, it.backPhotoUri) }.toSet() to retained
+        }
+        val savedUri = "content://documents/saved"
+        val importedUri = "content://documents/imported"
+
+        repository.save(CardDraft(name = "Saved", number = "1", frontPhotoUri = savedUri))
+        repository.importAll(listOf(CardEntity(id = 2, name = "Imported", number = "2", frontPhotoUri = importedUri)))
+        repository.reconcilePhotoAccess(setOf("content://documents/draft"))
+
+        assertEquals(setOf(savedUri), snapshots[0].first)
+        assertEquals(setOf(savedUri, importedUri), snapshots[1].first)
+        assertEquals(setOf("content://documents/draft"), snapshots[2].second)
+    }
+
+    @Test
+    fun `cleanup failure does not turn a committed save into failure`() = runTest {
+        val dao = TrackingDao()
+        val repository = CardRepository(dao) { _, _ -> error("cleanup unavailable") }
+
+        val id = repository.save(CardDraft(name = "Saved", number = "1"))
+
+        assertEquals(100L, id)
+        assertEquals("Saved", dao.get(id)?.name)
+    }
 }
 
 private class TrackingDao : CardDao {

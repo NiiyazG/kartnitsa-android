@@ -31,24 +31,78 @@ class CardCaptureSupportTest {
     }
 
     @Test
-    fun `photo cleanup only removes changed owned photos`() {
-        val ownedOriginal = "content://ru.nc777.kartnitsa.fileprovider/card_photos/original.jpg"
-        val ownedDraft = "content://ru.nc777.kartnitsa.debug.fileprovider/card_photos/draft.jpg"
+    fun `owned photo detection is scoped to app fileprovider`() {
+        val owned = "content://ru.nc777.kartnitsa.fileprovider/card_photos/original.jpg"
         val gallery = "content://media/external/images/7"
 
-        assertEquals(listOf(ownedDraft), PhotoCleanupPolicy.onDiscard(ownedOriginal, ownedDraft))
-        assertEquals(listOf(ownedOriginal), PhotoCleanupPolicy.afterSave(ownedOriginal, ownedDraft))
-        assertTrue(PhotoCleanupPolicy.onDiscard(ownedOriginal, ownedOriginal).isEmpty())
-        assertTrue(PhotoCleanupPolicy.afterSave(gallery, ownedDraft).isEmpty())
+        assertTrue(PhotoCleanupPolicy.isOwned(owned))
         assertFalse(PhotoCleanupPolicy.isOwned(gallery))
+        assertFalse(PhotoCleanupPolicy.isOwned(null))
     }
 
     @Test
-    fun `deleting a card cleans only app owned captures`() {
-        val owned = "content://ru.nc777.kartnitsa.fileprovider/card_photos/card-123e4567-e89b-12d3-a456-426614174000.jpg"
-        val gallery = "content://media/external/images/7"
+    fun `reconciliation retains database and active draft references`() {
+        val authority = "ru.nc777.kartnitsa.fileprovider"
+        val kept = "content://$authority/card_photos/card-123e4567-e89b-12d3-a456-426614174000.jpg"
+        val draft = "content://$authority/card_photos/card-223e4567-e89b-12d3-a456-426614174000.jpg"
+        val orphan = "card-323e4567-e89b-12d3-a456-426614174000.jpg"
 
-        assertEquals(listOf(owned), PhotoCleanupPolicy.afterDelete(owned, gallery))
-        assertTrue(PhotoCleanupPolicy.afterDelete(gallery, null).isEmpty())
+        assertEquals(
+            setOf(orphan),
+            PhotoCleanupPolicy.unusedOwnedFiles(
+                existingNames = setOf(kept.substringAfterLast('/'), draft.substringAfterLast('/'), orphan),
+                referencedUris = setOf(kept, draft),
+                authority = authority,
+            ),
+        )
+    }
+
+    @Test
+    fun `reconciliation releases only unreferenced persisted grants`() {
+        val shared = "content://documents/image/shared"
+        val stale = "content://documents/image/stale"
+
+        assertEquals(
+            setOf(stale),
+            PhotoCleanupPolicy.unusedPersistedGrants(
+                persistedUris = setOf(shared, stale),
+                referencedUris = setOf(shared),
+            ),
+        )
+    }
+
+    @Test
+    fun `failed grant registration never revokes a shared existing grant`() {
+        assertFalse(PhotoCleanupPolicy.shouldRollbackNewGrant(alreadyPersisted = true))
+        assertTrue(PhotoCleanupPolicy.shouldRollbackNewGrant(alreadyPersisted = false))
+    }
+
+    @Test
+    fun `undo retention counts shared uris per deletion independently`() {
+        val own = "content://x.fileprovider/card_photos/a.jpg"
+        val shared = "content://x.fileprovider/card_photos/shared.jpg"
+        var counts = emptyMap<String, Int>()
+
+        counts = PhotoCleanupPolicy.retainUris(counts, setOf(own, shared))   // delete card A
+        counts = PhotoCleanupPolicy.retainUris(counts, setOf(shared))        // delete card B sharing one uri
+        assertEquals(1, counts[own])
+        assertEquals(2, counts[shared])
+
+        counts = PhotoCleanupPolicy.releaseUris(counts, setOf(own, shared))  // finalize A
+        assertFalse(own in counts)
+        assertEquals(1, counts[shared])
+
+        counts = PhotoCleanupPolicy.releaseUris(counts, setOf(shared))       // finalize B
+        assertTrue(counts.isEmpty())
+    }
+
+    @Test
+    fun `grant migration adopts only referenced grants`() {
+        val referenced = setOf("content://documents/image/card-photo")
+        val persisted = setOf("content://documents/image/card-photo", "content://other/feature-grant")
+        assertEquals(
+            setOf("content://documents/image/card-photo"),
+            PhotoCleanupPolicy.adoptablePersistedGrants(persisted, referenced),
+        )
     }
 }

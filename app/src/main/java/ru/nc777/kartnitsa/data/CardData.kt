@@ -10,6 +10,7 @@ import androidx.room.RoomDatabase
 import androidx.room.Transaction
 import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
@@ -129,7 +130,10 @@ abstract class CardDatabase : RoomDatabase() {
     abstract fun cardDao(): CardDao
 }
 
-class CardRepository(private val dao: CardDao) {
+class CardRepository(
+    private val dao: CardDao,
+    private val reconcilePhotos: suspend (List<CardEntity>, Set<String>) -> Unit = { _, _ -> },
+) {
     private val writeMutex = Mutex()
 
     val cards = dao.observeAll()
@@ -147,7 +151,7 @@ class CardRepository(private val dao: CardDao) {
         } else {
             null
         }
-        dao.upsert(clean.toEntity(old?.createdAt ?: System.currentTimeMillis()))
+        dao.upsert(clean.toEntity(old?.createdAt ?: System.currentTimeMillis())).also { reconcileBestEffort() }
     }
 
     suspend fun toggleFavorite(card: CardEntity) = writeMutex.withLock {
@@ -156,14 +160,31 @@ class CardRepository(private val dao: CardDao) {
 
     suspend fun delete(card: CardEntity) = writeMutex.withLock {
         dao.delete(card)
+        reconcileBestEffort()
     }
 
     suspend fun restore(card: CardEntity) = writeMutex.withLock {
         dao.upsert(card)
+        reconcileBestEffort()
     }
 
     suspend fun importAll(cards: List<CardEntity>) = writeMutex.withLock {
         dao.importAll(cards)
+        reconcileBestEffort()
+    }
+
+    suspend fun reconcilePhotoAccess(retained: Set<String> = emptySet()) = writeMutex.withLock {
+        reconcileBestEffort(retained)
+    }
+
+    private suspend fun reconcileBestEffort(retained: Set<String> = emptySet()) {
+        try {
+            reconcilePhotos(dao.getAll(), retained)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // A later mutation or startup reconciliation retries cleanup.
+        }
     }
 }
 

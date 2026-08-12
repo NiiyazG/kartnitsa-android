@@ -30,6 +30,7 @@ class MainViewModel(
 ) : AndroidViewModel(application) {
     private val app = application as KartnitsaApplication
     private val repository = app.repository
+    private val photoAccess = app.photoAccessManager
     private val json = Json
     private val query = MutableStateFlow("")
     private val category = MutableStateFlow<CardCategory?>(null)
@@ -90,7 +91,7 @@ class MainViewModel(
                     original = json.decodeFromString<CardDraft>(savedOriginal),
                 )
             }.onSuccess {
-                _editorState.value = it
+                setEditorDraft(id, it.draft, it.original)
                 return
             }
         }
@@ -106,15 +107,17 @@ class MainViewModel(
         }
     }
 
-    fun updateDraft(draft: CardDraft) {
-        val ready = _editorState.value as? EditorState.Ready ?: return
-        setEditorDraft(draft.id, draft, ready.original)
+    fun updateDraft(draft: CardDraft): Boolean {
+        val ready = _editorState.value as? EditorState.Ready ?: return false
+        return setEditorDraft(draft.id, draft, ready.original)
     }
 
     fun clearEditor() {
         savedStateHandle.remove<Long>(EDITOR_ID)
         savedStateHandle.remove<String>(EDITOR_DRAFT)
         savedStateHandle.remove<String>(EDITOR_ORIGINAL)
+        photoAccess.clearDraft()
+        viewModelScope.launch { repository.reconcilePhotoAccess() }
     }
 
     fun save(draft: CardDraft, onDone: (Long) -> Unit) = viewModelScope.launch {
@@ -130,6 +133,10 @@ class MainViewModel(
     }
 
     fun delete(card: CardEntity, onDone: () -> Unit) = viewModelScope.launch {
+        if (!photoAccess.retainForUndo(card)) {
+            _message.emit("Не удалось подготовить безопасное удаление")
+            return@launch
+        }
         repository.delete(card)
         onDone()
         _deleted.emit(card)
@@ -137,7 +144,13 @@ class MainViewModel(
 
     fun restore(card: CardEntity) = viewModelScope.launch {
         repository.restore(card)
+        photoAccess.releaseUndo(card)
         _message.emit("Карта восстановлена")
+    }
+
+    fun finalizeDelete(card: CardEntity) = viewModelScope.launch {
+        photoAccess.releaseUndo(card)
+        repository.reconcilePhotoAccess()
     }
 
     fun export(uri: Uri) = viewModelScope.launch {
@@ -152,11 +165,20 @@ class MainViewModel(
         _message.tryEmit(message)
     }
 
-    private fun setEditorDraft(id: Long, draft: CardDraft, original: CardDraft) {
+    fun reconcilePhotoAccess() {
+        viewModelScope.launch { repository.reconcilePhotoAccess() }
+    }
+
+    private fun setEditorDraft(id: Long, draft: CardDraft, original: CardDraft): Boolean {
+        if (!photoAccess.updateDraft(setOfNotNull(draft.frontPhotoUri, draft.backPhotoUri))) {
+            _message.tryEmit("Не удалось безопасно сохранить черновик")
+            return false
+        }
         savedStateHandle[EDITOR_ID] = id
         savedStateHandle[EDITOR_DRAFT] = json.encodeToString(draft)
         savedStateHandle[EDITOR_ORIGINAL] = json.encodeToString(original)
         _editorState.value = EditorState.Ready(draft, original)
+        return true
     }
 
     private suspend fun runBusy(block: suspend () -> String) {
