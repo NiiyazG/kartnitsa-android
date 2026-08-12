@@ -65,4 +65,22 @@ Never: bank-card security codes/PINs, secrets in VCS, unsafe file paths, clearte
 3. Invalid barcode data/import payload can crash encoders or corrupt storage; strict validation and atomic import required.
 
 ## 11. Testing
-Unit tests for validation, EAN-13 checksum, backup codec/limits, repository/DAO where practical. Compose/UI semantics should have content descriptions and minimum touch targets. Build, unit tests and lint are release gates.
+Unit tests for validation, EAN-13 checksum, backup codec/limits and atomic import; repository/DAO where practical. Boundary cases: exactly 2 MiB / +1 byte, 5000 / 5001 cards, duplicate IDs, conflict with DB, invalid last record, invalid CODE_128, inaccessible URI and deleted detail ID. Compose/UI semantics must have labels/content descriptions and 48dp touch targets. Build, unit tests and lint are release gates.
+
+## 12. Data, privacy and lifecycle contracts
+- Room schema v1 exports its schema; future versions require explicit migrations. Destructive migration is forbidden.
+- Android Auto Backup is disabled. No analytics/crash SDK/network permission. Sensitive values and URIs are never logged, copied automatically or shown in notifications.
+- Room is not encrypted in MVP; README and first export action disclose that local DB and exported JSON are plaintext. The app is not intended for bank PIN/CVV or payment credentials.
+- Detail/editor windows use `FLAG_SECURE` to keep full numbers/barcodes out of screenshots and Recent Apps; list/accessibility exposes only masked numbers.
+- Photos use `image/*` SAF selection, persistable read permission and URI-only references. Images are deliberately excluded from portable JSON v1; backup retains card metadata and sets photo fields to null. Revoked or unavailable URIs render a recoverable placeholder. Decoding is delegated to Coil with bounded UI sizes; raw image bytes are never loaded by app code.
+- Replacing/deleting a card removes only its DB URI reference; the app never deletes a user-owned external document.
+
+## 13. Backup Schema v1 and import policy
+Top-level DTO is `{version:1, exportedAt:Long, cards:[...]}`. Each card has numeric positive `id`, required trimmed `name` and `number`, optional `organization`/`note`, allowlisted `category` and `codeFormat`, opaque ARGB `color:Long`, `favorite:Boolean`, and timestamps. Unknown fields, missing fields, wrong types, duplicate/non-positive IDs and invalid values reject the entire file.
+
+Export is UTF-8 plaintext JSON and displays a sensitivity warning. Photos/URI fields are not exported. Import is **merge by ID**: a valid imported ID replaces the same local ID; unrelated local cards remain. Duplicate IDs inside one file are invalid. The complete payload is read with a strict 2 MiB byte cap, decoded and domain-validated before one Room transaction; maximum 5000 cards. Any error/cancellation before transaction leaves the DB unchanged; DB writes are serialized by the repository mutex. No partial success.
+
+## 14. Barcode, query and state contracts
+- Search is case-insensitive over name, organization and number; category, favorite and search filters combine with AND. Sort: favorite first, then updated timestamp descending. Query/filter work off-main; no photos or barcode bitmaps are built for list rows.
+- CODE_128 accepts trimmed printable ISO-8859-1 text without controls and is preflight-encoded; QR uses UTF-8; EAN-13 is 13 digits with checksum. Encoder failures become an inline error, never a crash.
+- Save is single-flight in the ViewModel and repository. Delete is immediate with a full entity snapshot; Undo restores it transactionally. Detail/editor missing IDs show a not-found state and navigate safely. Editor state uses `SavedStateHandle` for process recreation; Back with dirty data requests confirmation.
