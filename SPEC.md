@@ -9,11 +9,11 @@
 - Минимальная версия Android 8.0 (API 26), target/compile API 35.
 - Интерфейс на русском языке, Material 3, светлая и тёмная темы.
 - Номер карты считается чувствительным: скрыт в списке, полностью показывается только в деталях.
-- Фото выбираются через системный Photo Picker/документ-пикер; приложение не требует широкого доступа к хранилищу.
-- В MVP код генерируется из введённого номера в форматах CODE_128, EAN_13, QR_CODE; сканирование камерой не входит в MVP.
+- Фото выбираются через системный документ-пикер или снимаются камерой во внутренний каталог приложения; широкого доступа к хранилищу нет.
+- Код вводится вручную или локально сканируется камерой в форматах CODE_128, EAN_13, QR_CODE.
 
 ## 3. MVP Scope
-1. Список карт с поиском, фильтром категории и избранным.
+1. Список карт с поиском, фильтром категории, избранным, миниатюрой лицевой стороны и датой создания.
 2. Добавление/редактирование: название, организация, категория, номер, формат кода, заметка, цвет, фото лицевой/обратной стороны.
 3. Экран карты: крупный штрихкод/QR, номер, заметка, фото.
 4. Удаление с подтверждением и Undo через Snackbar.
@@ -22,7 +22,7 @@
 7. Empty/error states и базовая accessibility.
 
 ## 4. Not Doing
-Аккаунты, облако, геолокация, платежи, NFC-эмуляция транспортных/банковских карт, камера-сканер, аналитика, реклама.
+Аккаунты, облако, геолокация, платежи, NFC-эмуляция транспортных/банковских карт, аналитика, реклама.
 
 ## 5. Architecture & Dependencies
 Single-activity Compose + Navigation Compose; MVVM; repository; Room; Kotlin coroutines/Flow; ZXing core для bitmap-кодов; DataStore только если реально нужен для настроек.
@@ -31,7 +31,8 @@ Dependency graph:
 Room schema → DAO/repository → ViewModel flows/actions → Compose screens/navigation
 Validation → editor + import → persistence
 Card number → barcode encoder → detail screen
-SAF URI handling → editor photos / backup service → UI launchers
+SAF/FileProvider URI handling → editor photos / list thumbnails / backup service → UI launchers
+Camera permission → offline ZXing scanner / TakePicture contracts → validated editor draft
 
 ## 6. Commands
 - Build: `./gradlew assembleDebug`
@@ -56,7 +57,7 @@ SAF URI handling → editor photos / backup service → UI launchers
 
 ## 9. Three-Tier Boundaries
 Always: validate at boundaries, local/offline-first, no sensitive logs, tests/build/lint before delivery.
-Ask first: cloud sync, auth, analytics, camera, new sensitive categories.
+Ask first: cloud sync, auth, analytics, new sensitive categories.
 Never: bank-card security codes/PINs, secrets in VCS, unsafe file paths, cleartext networking, broad storage permissions.
 
 ## 10. Risk Map
@@ -72,7 +73,8 @@ Unit tests for validation, EAN-13 checksum, backup codec/limits and atomic impor
 - Android Auto Backup is disabled. No analytics/crash SDK/network permission. Sensitive values and URIs are never logged, copied automatically or shown in notifications.
 - Room is not encrypted in MVP; README and first export action disclose that local DB and exported JSON are plaintext. The app is not intended for bank PIN/CVV or payment credentials.
 - Detail/editor windows use `FLAG_SECURE` to keep full numbers/barcodes out of screenshots and Recent Apps; list/accessibility exposes only masked numbers.
-- Photos use `image/*` SAF selection, persistable read permission and URI-only references. Images are deliberately excluded from portable JSON v1; backup retains card metadata and sets photo fields to null. Revoked or unavailable URIs render a recoverable placeholder. Decoding is delegated to Coil with bounded UI sizes; raw image bytes are never loaded by app code.
+- Photos use `image/*` SAF selection with persistable read permission or `TakePicture` into an internal `FileProvider` URI. Images are deliberately excluded from portable JSON v1; backup retains card metadata and sets photo fields to null. Revoked or unavailable URIs render a recoverable placeholder. Decoding is delegated to Coil with bounded list/detail sizes. Cancelled/replaced app-owned captures are cleaned up; external documents are never deleted.
+- `CAMERA` is a runtime permission used only after an explicit scan/photo action. ZXing camera scanning is local and allowlisted to CODE_128, EAN_13 and QR_CODE; results pass the same length/checksum/encoding validation as manual entry. No `INTERNET` or broad-storage permission is added.
 - Replacing/deleting a card removes only its DB URI reference; the app never deletes a user-owned external document.
 
 ## 13. Backup Schema v1 and import policy

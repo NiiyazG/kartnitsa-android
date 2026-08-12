@@ -1,5 +1,7 @@
 package ru.nc777.kartnitsa
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -17,6 +19,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -31,6 +34,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.activity.compose.BackHandler
@@ -39,6 +43,9 @@ import android.view.WindowManager
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.*
 import coil.compose.SubcomposeAsyncImage
+import coil.request.ImageRequest
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
@@ -47,6 +54,8 @@ import ru.nc777.kartnitsa.data.CardEntity
 import ru.nc777.kartnitsa.domain.*
 import ru.nc777.kartnitsa.ui.*
 import ru.nc777.kartnitsa.ui.theme.KartnitsaTheme
+
+private enum class CameraAction { SCAN, FRONT_PHOTO, BACK_PHOTO }
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) { super.onCreate(savedInstanceState); enableEdgeToEdge(); setContent { KartnitsaTheme { KartnitsaApp() } } }
@@ -64,7 +73,11 @@ fun KartnitsaApp(vm: MainViewModel = viewModel()) {
     }
     LaunchedEffect(Unit) {
         vm.deleted.collect { card ->
-            if(snackbar.showSnackbar("Карта удалена", "Вернуть", duration=SnackbarDuration.Long)==SnackbarResult.ActionPerformed) vm.restore(card)
+            if(snackbar.showSnackbar("Карта удалена", "Вернуть", duration=SnackbarDuration.Long)==SnackbarResult.ActionPerformed) {
+                vm.restore(card)
+            } else {
+                PhotoCleanupPolicy.afterDelete(card.frontPhotoUri,card.backPhotoUri).forEach { PhotoStorage.deleteOwned(context=nav.context,uriValue=it) }
+            }
         }
     }
     Scaffold(snackbarHost={SnackbarHost(snackbar)}) { padding ->
@@ -121,11 +134,35 @@ fun KartnitsaApp(vm: MainViewModel = viewModel()) {
 @Composable private fun EmptyState(icon: androidx.compose.ui.graphics.vector.ImageVector,title:String,text:String) { Box(Modifier.fillMaxSize().padding(32.dp),contentAlignment=Alignment.Center){Column(horizontalAlignment=Alignment.CenterHorizontally){Icon(icon,null,Modifier.size(64.dp),tint=MaterialTheme.colorScheme.primary);Spacer(Modifier.height(16.dp));Text(title,style=MaterialTheme.typography.titleLarge);Text(text,Modifier.padding(top=8.dp),color=MaterialTheme.colorScheme.onSurfaceVariant)}} }
 
 @Composable private fun CardListItem(card:CardEntity,onClick:()->Unit,onFavorite:()->Unit) {
-    ElevatedCard(onClick=onClick,Modifier.fillMaxWidth()) { Row(Modifier.padding(16.dp),verticalAlignment=Alignment.CenterVertically) {
-        Box(Modifier.size(52.dp).clip(RoundedCornerShape(16.dp)).background(Color(card.color)),contentAlignment=Alignment.Center){Text(card.name.take(1).uppercase(),color=Color.White,style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold)}
-        Column(Modifier.padding(start=14.dp).weight(1f)){Text(card.name,style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.SemiBold,maxLines=1);if(card.organization.isNotBlank())Text(card.organization,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=1);Text(CardCategory.valueOf(card.category).title,style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.primary)}
+    ElevatedCard(onClick=onClick,Modifier.fillMaxWidth()) { Row(Modifier.padding(12.dp),verticalAlignment=Alignment.CenterVertically) {
+        CardThumbnail(card)
+        Column(Modifier.padding(start=14.dp).weight(1f)){
+            Text(card.name,style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.SemiBold,maxLines=1)
+            if(card.organization.isNotBlank())Text(card.organization,color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=1)
+            Text(SavedDateFormatter.format(card.createdAt),style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.primary)
+        }
         IconButton(onFavorite){Icon(if(card.favorite)Icons.Default.Star else Icons.Default.StarBorder,if(card.favorite)"Убрать из избранного" else "Добавить в избранное",tint=if(card.favorite)MaterialTheme.colorScheme.tertiary else LocalContentColor.current)}
     }}
+}
+
+@Composable private fun CardThumbnail(card: CardEntity) {
+    val modifier = Modifier.size(width=80.dp,height=52.dp).clip(RoundedCornerShape(12.dp))
+    if(card.frontPhotoUri != null) {
+        SubcomposeAsyncImage(
+            model=ImageRequest.Builder(LocalContext.current).data(card.frontPhotoUri).size(240,156).crossfade(true).build(),
+            contentDescription="Лицевая сторона карты ${card.name}",
+            modifier=modifier,
+            contentScale=ContentScale.Crop,
+            loading={CardThumbnailPlaceholder(card,Modifier.fillMaxSize())},
+            error={CardThumbnailPlaceholder(card,Modifier.fillMaxSize())},
+        )
+    } else CardThumbnailPlaceholder(card,modifier)
+}
+
+@Composable private fun CardThumbnailPlaceholder(card:CardEntity,modifier:Modifier) {
+    Box(modifier.background(Color(card.color)),contentAlignment=Alignment.Center){
+        Text(card.name.take(1).uppercase(),color=Color.White,style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold)
+    }
 }
 
 @Composable private fun SecureWindowEffect() {
@@ -189,11 +226,30 @@ fun KartnitsaApp(vm: MainViewModel = viewModel()) {
     var categoryMenu by remember{mutableStateOf(false)}
     var formatMenu by remember{mutableStateOf(false)}
     var discardDialog by remember{mutableStateOf(false)}
+    var pendingCameraAction by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingFrontUri by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingBackUri by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(id){vm.startEditor(id)}
     val ready=state as? EditorState.Ready
-    fun leaveEditor(){vm.clearEditor();nav.popBackStack()}
+    fun replacePhoto(frontSide:Boolean,newUri:String?):Boolean {
+        val current=ready ?: return false
+        val oldUri=if(frontSide) current.draft.frontPhotoUri else current.draft.backPhotoUri
+        val originalUri=if(frontSide) current.original.frontPhotoUri else current.original.backPhotoUri
+        if(oldUri!=newUri && oldUri!=originalUri) PhotoStorage.deleteOwned(context,oldUri)
+        vm.updateDraft(if(frontSide) current.draft.copy(frontPhotoUri=newUri) else current.draft.copy(backPhotoUri=newUri))
+        return true
+    }
+    fun cleanupDraftPhotos() {
+        ready?.let { current->
+            PhotoCleanupPolicy.onDiscard(current.original.frontPhotoUri,current.draft.frontPhotoUri).forEach { PhotoStorage.deleteOwned(context,it) }
+            PhotoCleanupPolicy.onDiscard(current.original.backPhotoUri,current.draft.backPhotoUri).forEach { PhotoStorage.deleteOwned(context,it) }
+        }
+        pendingFrontUri?.let { PhotoStorage.deleteOwned(context,it) }
+        pendingBackUri?.let { PhotoStorage.deleteOwned(context,it) }
+    }
+    fun leaveEditor(){cleanupDraftPhotos();vm.clearEditor();nav.popBackStack()}
     fun requestBack(){if(ready?.dirty==true)discardDialog=true else leaveEditor()}
-    BackHandler(enabled=state is EditorState.Ready){requestBack()}
+    BackHandler(enabled=state is EditorState.Ready || pendingFrontUri!=null || pendingBackUri!=null){requestBack()}
     fun persist(uri:android.net.Uri?):String? {
         if(uri==null)return null
         return try {
@@ -204,19 +260,72 @@ fun KartnitsaApp(vm: MainViewModel = viewModel()) {
             null
         }
     }
-    val front=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){u->ready?.draft?.let{vm.updateDraft(it.copy(frontPhotoUri=persist(u)))}}
-    val back=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){u->ready?.draft?.let{vm.updateDraft(it.copy(backPhotoUri=persist(u)))}}
+    val front=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){u->persist(u)?.let { replacePhoto(true,it) }}
+    val back=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){u->persist(u)?.let { replacePhoto(false,it) }}
+    val scan=rememberLauncherForActivityResult(ScanContract()){result->
+        if(result.contents!=null) ScanResultMapper.map(result.contents,result.formatName)
+            .onSuccess { code->ready?.draft?.let { vm.updateDraft(it.copy(number=code.value,codeFormat=code.format)) };vm.showMessage("Код распознан") }
+            .onFailure { vm.showMessage(it.message ?: "Код не распознан") }
+    }
+    val takeFront=rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()){success->
+        val uri=pendingFrontUri.also { pendingFrontUri=null }
+        if(!success || uri==null || !replacePhoto(true,uri)) PhotoStorage.deleteOwned(context,uri)
+    }
+    val takeBack=rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()){success->
+        val uri=pendingBackUri.also { pendingBackUri=null }
+        if(!success || uri==null || !replacePhoto(false,uri)) PhotoStorage.deleteOwned(context,uri)
+    }
+    fun launchCameraAction(action:CameraAction) {
+        runCatching {
+            when(action) {
+                CameraAction.SCAN -> scan.launch(ScanOptions().apply {
+                    setCaptureActivity(ScannerActivity::class.java)
+                    setDesiredBarcodeFormats(listOf("CODE_128","EAN_13","QR_CODE"))
+                    setPrompt("Наведите камеру на код карты")
+                    setBeepEnabled(false)
+                    setOrientationLocked(false)
+                })
+                CameraAction.FRONT_PHOTO -> PhotoStorage.createUri(context).also { pendingFrontUri=it.toString();takeFront.launch(it) }
+                CameraAction.BACK_PHOTO -> PhotoStorage.createUri(context).also { pendingBackUri=it.toString();takeBack.launch(it) }
+            }
+        }.onFailure {
+            when(action) {
+                CameraAction.FRONT_PHOTO -> pendingFrontUri.also { pendingFrontUri=null }?.let { PhotoStorage.deleteOwned(context,it) }
+                CameraAction.BACK_PHOTO -> pendingBackUri.also { pendingBackUri=null }?.let { PhotoStorage.deleteOwned(context,it) }
+                CameraAction.SCAN -> Unit
+            }
+            vm.showMessage("Камера недоступна")
+        }
+    }
+    val cameraPermission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()){granted->
+        val action=pendingCameraAction?.let { runCatching { CameraAction.valueOf(it) }.getOrNull() }
+        pendingCameraAction=null
+        if(granted && action!=null) launchCameraAction(action) else vm.showMessage("Для камеры требуется разрешение")
+    }
+    fun requestCamera(action:CameraAction) {
+        if(ContextCompat.checkSelfPermission(context,Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED) launchCameraAction(action)
+        else { pendingCameraAction=action.name;cameraPermission.launch(Manifest.permission.CAMERA) }
+    }
     when(val current=state){
         EditorState.Loading->{Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){CircularProgressIndicator()};return}
         EditorState.NotFound->{NotFoundScreen(nav);return}
         is EditorState.Ready->{
             val d=current.draft
-            Scaffold(topBar={TopAppBar({Text(if(id==0L)"Новая карта" else "Редактирование")},navigationIcon={IconButton(::requestBack){Icon(Icons.AutoMirrored.Filled.ArrowBack,"Назад")}},actions={TextButton(enabled=!busy,onClick={errors=CardValidator.validate(d);if(!errors.hasErrors)vm.save(d){saved->nav.navigate("detail/$saved"){popUpTo("list");launchSingleTop=true}}}){if(busy)CircularProgressIndicator(Modifier.size(20.dp),strokeWidth=2.dp)else Text("Сохранить")}})}) { pad ->
+            Scaffold(topBar={TopAppBar({Text(if(id==0L)"Новая карта" else "Редактирование")},navigationIcon={IconButton(::requestBack){Icon(Icons.AutoMirrored.Filled.ArrowBack,"Назад")}},actions={TextButton(enabled=!busy,onClick={
+                errors=CardValidator.validate(d)
+                if(!errors.hasErrors) vm.save(d){saved->
+                    PhotoCleanupPolicy.afterSave(current.original.frontPhotoUri,d.frontPhotoUri).forEach { PhotoStorage.deleteOwned(context,it) }
+                    PhotoCleanupPolicy.afterSave(current.original.backPhotoUri,d.backPhotoUri).forEach { PhotoStorage.deleteOwned(context,it) }
+                    pendingFrontUri=null;pendingBackUri=null
+                    nav.navigate("detail/$saved"){popUpTo("list");launchSingleTop=true}
+                }
+            }){if(busy)CircularProgressIndicator(Modifier.size(20.dp),strokeWidth=2.dp)else Text("Сохранить")}})}) { pad ->
                 LazyColumn(Modifier.padding(pad).fillMaxSize(),contentPadding=PaddingValues(16.dp,8.dp,16.dp,40.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
                     item{Field(d.name,{vm.updateDraft(d.copy(name=it))},"Название *",80,errors.nameError)}
                     item{Field(d.organization,{vm.updateDraft(d.copy(organization=it))},"Организация",80,errors.organizationError)}
                     item{SelectField("Категория",d.category.title,{categoryMenu=true}){DropdownMenu(categoryMenu,{categoryMenu=false}){CardCategory.entries.forEach{c->DropdownMenuItem({Text(c.title)},{vm.updateDraft(d.copy(category=c));categoryMenu=false})}}}}
                     item{SelectField("Формат кода",d.codeFormat.title,{formatMenu=true}){DropdownMenu(formatMenu,{formatMenu=false}){CodeFormat.entries.forEach{f->DropdownMenuItem({Text(f.title)},{vm.updateDraft(d.copy(codeFormat=f));formatMenu=false})}}}}
+                    item{OutlinedButton({requestCamera(CameraAction.SCAN)},Modifier.fillMaxWidth().heightIn(min=48.dp)){Icon(Icons.Default.QrCodeScanner,"Сканировать код");Spacer(Modifier.width(8.dp));Text("Сканировать штрихкод или QR")}}
                     item{Field(d.number,{vm.updateDraft(d.copy(number=it))},"Номер карты *",128,errors.numberError,if(d.codeFormat==CodeFormat.EAN_13)KeyboardType.Number else KeyboardType.Text)}
                     item{Field(d.note,{vm.updateDraft(d.copy(note=it))},"Заметка",1000,errors.noteError,singleLine=false,minLines=3)}
                     item {
@@ -252,8 +361,8 @@ fun KartnitsaApp(vm: MainViewModel = viewModel()) {
                             }
                         }
                     }
-                    item{PhotoPickerRow("Лицевая сторона",d.frontPhotoUri,{front.launch(arrayOf("image/*"))}){vm.updateDraft(d.copy(frontPhotoUri=null))}}
-                    item{PhotoPickerRow("Обратная сторона",d.backPhotoUri,{back.launch(arrayOf("image/*"))}){vm.updateDraft(d.copy(backPhotoUri=null))}}
+                    item{PhotoPickerRow("Лицевая сторона",d.frontPhotoUri,{requestCamera(CameraAction.FRONT_PHOTO)},{front.launch(arrayOf("image/*"))}){replacePhoto(true,null)}}
+                    item{PhotoPickerRow("Обратная сторона",d.backPhotoUri,{requestCamera(CameraAction.BACK_PHOTO)},{back.launch(arrayOf("image/*"))}){replacePhoto(false,null)}}
                 }
             }
         }
@@ -273,4 +382,21 @@ fun KartnitsaApp(vm: MainViewModel = viewModel()) {
 
 @Composable private fun Field(value:String,onValue:(String)->Unit,label:String,max:Int,error:String?,keyboard:KeyboardType=KeyboardType.Text,singleLine:Boolean=true,minLines:Int=1){OutlinedTextField(value,onValue,Modifier.fillMaxWidth(),label={Text(label)},singleLine=singleLine,minLines=minLines,isError=error!=null,supportingText={Text(error ?: "${value.length}/$max")},keyboardOptions=KeyboardOptions(keyboardType=keyboard))}
 @Composable private fun SelectField(label:String,value:String,onClick:()->Unit,menu: @Composable ()->Unit){Box(Modifier.clickable(onClick=onClick)){OutlinedTextField(value,{},Modifier.fillMaxWidth(),enabled=false,label={Text(label)},trailingIcon={Icon(Icons.Default.ArrowDropDown,null)},colors=OutlinedTextFieldDefaults.colors(disabledTextColor=MaterialTheme.colorScheme.onSurface,disabledBorderColor=MaterialTheme.colorScheme.outline,disabledLabelColor=MaterialTheme.colorScheme.onSurfaceVariant,disabledTrailingIconColor=MaterialTheme.colorScheme.onSurfaceVariant));menu()}}
-@Composable private fun PhotoPickerRow(label:String,uri:String?,pick:()->Unit,remove:()->Unit){OutlinedCard(Modifier.fillMaxWidth()){Row(Modifier.padding(12.dp),verticalAlignment=Alignment.CenterVertically){Icon(Icons.Default.Image,null);Column(Modifier.padding(horizontal=12.dp).weight(1f)){Text(label,fontWeight=FontWeight.Medium);Text(if(uri==null)"Фото не выбрано" else "Фото сохранено",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)};if(uri!=null)IconButton(remove){Icon(Icons.Default.Close,"Убрать фото")};TextButton(pick){Text(if(uri==null)"Выбрать" else "Заменить")}}}}
+@Composable private fun PhotoPickerRow(label:String,uri:String?,camera:()->Unit,pick:()->Unit,remove:()->Unit){
+    OutlinedCard(Modifier.fillMaxWidth()){
+        Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+            Row(verticalAlignment=Alignment.CenterVertically){
+                Icon(Icons.Default.Image,null)
+                Column(Modifier.padding(horizontal=12.dp).weight(1f)){
+                    Text(label,fontWeight=FontWeight.Medium)
+                    Text(if(uri==null)"Фото не выбрано" else "Фото сохранено",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if(uri!=null)IconButton(remove){Icon(Icons.Default.Close,"Убрать фото: $label")}
+            }
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                OutlinedButton(camera,Modifier.weight(1f).heightIn(min=48.dp)){Icon(Icons.Default.PhotoCamera,"Сфотографировать: $label");Spacer(Modifier.width(6.dp));Text("Камера")}
+                TextButton(pick,Modifier.weight(1f).heightIn(min=48.dp)){Icon(Icons.Default.PhotoLibrary,"Выбрать из галереи: $label");Spacer(Modifier.width(6.dp));Text("Галерея")}
+            }
+        }
+    }
+}
