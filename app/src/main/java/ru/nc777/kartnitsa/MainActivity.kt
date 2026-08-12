@@ -27,11 +27,15 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.activity.compose.BackHandler
+import androidx.compose.ui.platform.LocalView
+import android.view.WindowManager
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.*
 import coil.compose.SubcomposeAsyncImage
@@ -50,7 +54,8 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun KartnitsaApp(vm: MainViewModel = viewModel()) {
-    val nav=rememberNavController(); val snackbar=remember { SnackbarHostState() }; val scope=rememberCoroutineScope()
+    val nav=rememberNavController(); val snackbar=remember { SnackbarHostState() }
+    var exportWarning by remember { mutableStateOf(false) }
     val exportLauncher=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { it?.let(vm::export) }
     val importLauncher=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(vm::import) }
     LaunchedEffect(Unit) {
@@ -64,11 +69,19 @@ fun KartnitsaApp(vm: MainViewModel = viewModel()) {
     Scaffold(snackbarHost={SnackbarHost(snackbar)}) { padding ->
         NavHost(nav,"list",Modifier.padding(padding)) {
             composable("list") { ListScreen(vm, {nav.navigate("detail/$it")}, {nav.navigate("edit/0")},
-                { exportLauncher.launch("kartnitsa-backup.json") }, { importLauncher.launch(arrayOf("application/json","text/json")) }) }
+                { exportWarning=true }, { importLauncher.launch(arrayOf("application/json","text/json")) }) }
             composable("detail/{id}") { back -> DetailScreen(back.arguments?.getString("id")?.toLongOrNull() ?: 0,vm,nav) }
             composable("edit/{id}") { back -> EditorScreen(back.arguments?.getString("id")?.toLongOrNull() ?: 0,vm,nav) }
         }
     }
+    if(exportWarning) AlertDialog(
+        onDismissRequest={exportWarning=false},
+        confirmButton={TextButton({exportWarning=false;exportLauncher.launch("kartnitsa-backup.json")}){Text("Продолжить")}},
+        dismissButton={TextButton({exportWarning=false}){Text("Отмена")}},
+        icon={Icon(Icons.Default.Warning,null)},
+        title={Text("Экспорт содержит чувствительные данные")},
+        text={Text("JSON-копия хранится без шифрования и содержит номера карт и заметки. Фотографии и ссылки на них не экспортируются. Храните файл в безопасном месте.")}
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -81,7 +94,7 @@ fun KartnitsaApp(vm: MainViewModel = viewModel()) {
         })},
         floatingActionButton={ExtendedFloatingActionButton(onClick=onAdd){Icon(Icons.Default.Add,"Добавить карту");Spacer(Modifier.width(8.dp));Text("Добавить")}}
     ){ pad -> Column(Modifier.padding(pad).fillMaxSize()) {
-        OutlinedTextField(state.query,vm::setQuery,Modifier.padding(horizontal=16.dp).fillMaxWidth(),singleLine=true,label={Text("Поиск")},placeholder={Text("Название или организация")},leadingIcon={Icon(Icons.Default.Search,null)},trailingIcon=if(state.query.isNotEmpty()) { { IconButton({vm.setQuery("")}){Icon(Icons.Default.Clear,"Очистить поиск")} } } else null)
+        OutlinedTextField(state.query,vm::setQuery,Modifier.padding(horizontal=16.dp).fillMaxWidth(),singleLine=true,label={Text("Поиск")},placeholder={Text("Название, организация или номер")},leadingIcon={Icon(Icons.Default.Search,null)},trailingIcon=if(state.query.isNotEmpty()) { { IconButton({vm.setQuery("")}){Icon(Icons.Default.Clear,"Очистить поиск")} } } else null)
         Row(Modifier.padding(horizontal=12.dp,vertical=8.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
             FilterChip(state.favoritesOnly,{vm.setFavoritesOnly(!state.favoritesOnly)},{Text("Избранные")},leadingIcon={Icon(Icons.Default.Star,null)})
             Box { FilterChip(state.category!=null,{categories=true},{Text(state.category?.title ?: "Все категории")},trailingIcon={Icon(Icons.Default.ArrowDropDown,null)}); DropdownMenu(categories,{categories=false}) { DropdownMenuItem({Text("Все категории")},{vm.setCategory(null);categories=false}); CardCategory.entries.forEach { c->DropdownMenuItem({Text(c.title)},{vm.setCategory(c);categories=false}) } } }
@@ -104,8 +117,18 @@ fun KartnitsaApp(vm: MainViewModel = viewModel()) {
     }}
 }
 
+@Composable private fun SecureWindowEffect() {
+    val view = LocalView.current
+    DisposableEffect(view) {
+        val window = (view.context as? android.app.Activity)?.window
+        window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        onDispose { window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE) }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable private fun DetailScreen(id:Long,vm:MainViewModel,nav:NavHostController) {
+    SecureWindowEffect()
     val card by vm.card(id).collectAsStateWithLifecycle(initialValue=null); var deleteDialog by remember { mutableStateOf(false) }
     if(card==null){EmptyState(Icons.Default.CreditCardOff,"Карта не найдена","Возможно, она была удалена.");return}
     val c=card!!; Scaffold(topBar={TopAppBar({Text(c.name,maxLines=1)},navigationIcon={IconButton({nav.popBackStack()}){Icon(Icons.AutoMirrored.Filled.ArrowBack,"Назад")}},actions={IconButton({nav.navigate("edit/$id")}){Icon(Icons.Default.Edit,"Изменить")};IconButton({deleteDialog=true}){Icon(Icons.Default.Delete,"Удалить")}})}) { pad ->
@@ -123,36 +146,119 @@ fun KartnitsaApp(vm: MainViewModel = viewModel()) {
 
 @Composable private fun BarcodeCard(card:CardEntity) {
     val format = CodeFormat.valueOf(card.codeFormat)
-    var image by remember(card.number, format) { mutableStateOf<ImageBitmap?>(null) }
+    var result by remember(card.number, format) { mutableStateOf<Result<ImageBitmap>?>(null) }
     LaunchedEffect(card.number, format) {
-        image = withContext(Dispatchers.Default) {
-            runCatching { BarcodeGenerator.generate(card.number, format) }.getOrNull()
+        result = withContext(Dispatchers.Default) {
+            runCatching { BarcodeGenerator.generate(card.number, format) }
         }
     }
-    ElevatedCard(Modifier.fillMaxWidth()) { Column(Modifier.padding(18.dp),horizontalAlignment=Alignment.CenterHorizontally) { Text(format.title,style=MaterialTheme.typography.labelLarge,color=MaterialTheme.colorScheme.primary);Spacer(Modifier.height(12.dp));if(image!=null)Image(image!!,"${format.title} карты",Modifier.fillMaxWidth().height(if(format==CodeFormat.QR_CODE)260.dp else 130.dp),contentScale=ContentScale.Fit)else CircularProgressIndicator();Spacer(Modifier.height(10.dp));Text(card.number,style=MaterialTheme.typography.titleMedium) } }
+    ElevatedCard(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(18.dp),horizontalAlignment=Alignment.CenterHorizontally) {
+            Text(format.title,style=MaterialTheme.typography.labelLarge,color=MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.height(12.dp))
+            when {
+                result == null -> CircularProgressIndicator()
+                result!!.isSuccess -> Image(result!!.getOrThrow(),"${format.title} карты",Modifier.fillMaxWidth().height(if(format==CodeFormat.QR_CODE)260.dp else 130.dp),contentScale=ContentScale.Fit)
+                else -> Text(result!!.exceptionOrNull()?.message ?: "Не удалось создать код",color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodyMedium)
+            }
+            Spacer(Modifier.height(10.dp));Text(card.number,style=MaterialTheme.typography.titleMedium)
+        }
+    }
 }
 @Composable private fun InfoCard(label:String,value:String){OutlinedCard(Modifier.fillMaxWidth()){Column(Modifier.padding(16.dp)){Text(label,style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.primary);Text(value,Modifier.padding(top=4.dp),style=MaterialTheme.typography.bodyLarge)}}}
 @Composable private fun PhotoBlock(label:String,uri:String){Column{Text(label,style=MaterialTheme.typography.titleMedium);SubcomposeAsyncImage(uri,label,Modifier.padding(top=8.dp).fillMaxWidth().height(210.dp).clip(RoundedCornerShape(20.dp)),contentScale=ContentScale.Crop,loading={Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){CircularProgressIndicator()}},error={Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant),contentAlignment=Alignment.Center){Column(horizontalAlignment=Alignment.CenterHorizontally){Icon(Icons.Default.BrokenImage,null);Text("Фото недоступно",Modifier.padding(top=8.dp))}}})}}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable private fun EditorScreen(id:Long,vm:MainViewModel,nav:NavHostController) {
-    val context=LocalContext.current; var draft by remember { mutableStateOf<CardDraft?>(null) }; var errors by remember { mutableStateOf(ValidationResult()) }; val busy by vm.busy.collectAsStateWithLifecycle(); var categoryMenu by remember{mutableStateOf(false)};var formatMenu by remember{mutableStateOf(false)}
-    LaunchedEffect(id){draft=vm.loadDraft(id)}
-    fun persist(uri:android.net.Uri?):String? { if(uri==null)return null; return try { context.contentResolver.takePersistableUriPermission(uri,android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);uri.toString() } catch(_:SecurityException){uri.toString()} }
-    val front=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){u->draft=draft?.copy(frontPhotoUri=persist(u))};val back=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){u->draft=draft?.copy(backPhotoUri=persist(u))}
-    if(draft==null){Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){CircularProgressIndicator()};return};val d=draft!!
-    Scaffold(topBar={TopAppBar({Text(if(id==0L)"Новая карта" else "Редактирование")},navigationIcon={IconButton({nav.popBackStack()}){Icon(Icons.AutoMirrored.Filled.ArrowBack,"Назад")}},actions={TextButton(enabled=!busy,onClick={errors=CardValidator.validate(d);if(!errors.hasErrors)vm.save(d){saved->nav.navigate("detail/$saved"){popUpTo("list");launchSingleTop=true}}}){if(busy)CircularProgressIndicator(Modifier.size(20.dp),strokeWidth=2.dp)else Text("Сохранить")}})}) { pad ->
-        LazyColumn(Modifier.padding(pad).fillMaxSize(),contentPadding=PaddingValues(16.dp,8.dp,16.dp,40.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
-            item{Field(d.name,{draft=d.copy(name=it)},"Название *",80,errors.nameError)};item{Field(d.organization,{draft=d.copy(organization=it)},"Организация",80,errors.organizationError)}
-            item{SelectField("Категория",d.category.title,{categoryMenu=true}){DropdownMenu(categoryMenu,{categoryMenu=false}){CardCategory.entries.forEach{c->DropdownMenuItem({Text(c.title)},{draft=d.copy(category=c);categoryMenu=false})}}}}
-            item{SelectField("Формат кода",d.codeFormat.title,{formatMenu=true}){DropdownMenu(formatMenu,{formatMenu=false}){CodeFormat.entries.forEach{f->DropdownMenuItem({Text(f.title)},{draft=d.copy(codeFormat=f);formatMenu=false})}}}}
-            item{Field(d.number,{draft=d.copy(number=it)},"Номер карты *",128,errors.numberError,if(d.codeFormat==CodeFormat.EAN_13)KeyboardType.Number else KeyboardType.Text)}
-            item{Field(d.note,{draft=d.copy(note=it)},"Заметка",1000,errors.noteError,singleLine=false,minLines=3)}
-            item{Text("Цвет карты",style=MaterialTheme.typography.titleSmall);Row(Modifier.padding(top=8.dp),horizontalArrangement=Arrangement.spacedBy(10.dp)){listOf(0xFF6750A4,0xFF006A61,0xFFB3261E,0xFF386A20,0xFF7D5260,0xFF465D91).forEach{color->val selected=d.color==color;Box(Modifier.size(44.dp).clip(RoundedCornerShape(14.dp)).background(Color(color)).clickable{draft=d.copy(color=color)}.semantics{contentDescription="Выбрать цвет"},contentAlignment=Alignment.Center){if(selected)Icon(Icons.Default.Check,null,tint=Color.White)}}}}
-            item{PhotoPickerRow("Лицевая сторона",d.frontPhotoUri,{front.launch(arrayOf("image/*"))}){draft=d.copy(frontPhotoUri=null)}};item{PhotoPickerRow("Обратная сторона",d.backPhotoUri,{back.launch(arrayOf("image/*"))}){draft=d.copy(backPhotoUri=null)}}
+    SecureWindowEffect()
+    val context=LocalContext.current
+    val state by vm.editorState.collectAsStateWithLifecycle()
+    var errors by remember { mutableStateOf(ValidationResult()) }
+    val busy by vm.busy.collectAsStateWithLifecycle()
+    var categoryMenu by remember{mutableStateOf(false)}
+    var formatMenu by remember{mutableStateOf(false)}
+    var discardDialog by remember{mutableStateOf(false)}
+    LaunchedEffect(id){vm.startEditor(id)}
+    val ready=state as? EditorState.Ready
+    fun leaveEditor(){vm.clearEditor();nav.popBackStack()}
+    fun requestBack(){if(ready?.dirty==true)discardDialog=true else leaveEditor()}
+    BackHandler(enabled=state is EditorState.Ready){requestBack()}
+    fun persist(uri:android.net.Uri?):String? {
+        if(uri==null)return null
+        return try {
+            context.contentResolver.takePersistableUriPermission(uri,android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            uri.toString()
+        } catch(_:SecurityException){
+            vm.showMessage("Не удалось сохранить постоянный доступ к фотографии")
+            null
         }
     }
+    val front=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){u->ready?.draft?.let{vm.updateDraft(it.copy(frontPhotoUri=persist(u)))}}
+    val back=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){u->ready?.draft?.let{vm.updateDraft(it.copy(backPhotoUri=persist(u)))}}
+    when(val current=state){
+        EditorState.Loading->{Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){CircularProgressIndicator()};return}
+        EditorState.NotFound->{NotFoundScreen(nav);return}
+        is EditorState.Ready->{
+            val d=current.draft
+            Scaffold(topBar={TopAppBar({Text(if(id==0L)"Новая карта" else "Редактирование")},navigationIcon={IconButton(::requestBack){Icon(Icons.AutoMirrored.Filled.ArrowBack,"Назад")}},actions={TextButton(enabled=!busy,onClick={errors=CardValidator.validate(d);if(!errors.hasErrors)vm.save(d){saved->nav.navigate("detail/$saved"){popUpTo("list");launchSingleTop=true}}}){if(busy)CircularProgressIndicator(Modifier.size(20.dp),strokeWidth=2.dp)else Text("Сохранить")}})}) { pad ->
+                LazyColumn(Modifier.padding(pad).fillMaxSize(),contentPadding=PaddingValues(16.dp,8.dp,16.dp,40.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                    item{Field(d.name,{vm.updateDraft(d.copy(name=it))},"Название *",80,errors.nameError)}
+                    item{Field(d.organization,{vm.updateDraft(d.copy(organization=it))},"Организация",80,errors.organizationError)}
+                    item{SelectField("Категория",d.category.title,{categoryMenu=true}){DropdownMenu(categoryMenu,{categoryMenu=false}){CardCategory.entries.forEach{c->DropdownMenuItem({Text(c.title)},{vm.updateDraft(d.copy(category=c));categoryMenu=false})}}}}
+                    item{SelectField("Формат кода",d.codeFormat.title,{formatMenu=true}){DropdownMenu(formatMenu,{formatMenu=false}){CodeFormat.entries.forEach{f->DropdownMenuItem({Text(f.title)},{vm.updateDraft(d.copy(codeFormat=f));formatMenu=false})}}}}
+                    item{Field(d.number,{vm.updateDraft(d.copy(number=it))},"Номер карты *",128,errors.numberError,if(d.codeFormat==CodeFormat.EAN_13)KeyboardType.Number else KeyboardType.Text)}
+                    item{Field(d.note,{vm.updateDraft(d.copy(note=it))},"Заметка",1000,errors.noteError,singleLine=false,minLines=3)}
+                    item {
+                        Text("Цвет карты", style = MaterialTheme.typography.titleSmall)
+                        val colors = listOf(
+                            "Фиолетовый" to 0xFF6750A4,
+                            "Бирюзовый" to 0xFF006A61,
+                            "Красный" to 0xFFB3261E,
+                            "Зелёный" to 0xFF386A20,
+                            "Бордовый" to 0xFF7D5260,
+                            "Синий" to 0xFF465D91,
+                        )
+                        Row(
+                            Modifier.padding(top = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            colors.forEach { (name, color) ->
+                                val selected = d.color == color
+                                Box(
+                                    Modifier
+                                        .size(48.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(Color(color))
+                                        .clickable { vm.updateDraft(d.copy(color = color)) }
+                                        .semantics {
+                                            contentDescription = "Выбрать цвет: $name"
+                                            stateDescription = if (selected) "Выбран" else "Не выбран"
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (selected) Icon(Icons.Default.Check, null, tint = Color.White)
+                                }
+                            }
+                        }
+                    }
+                    item{PhotoPickerRow("Лицевая сторона",d.frontPhotoUri,{front.launch(arrayOf("image/*"))}){vm.updateDraft(d.copy(frontPhotoUri=null))}}
+                    item{PhotoPickerRow("Обратная сторона",d.backPhotoUri,{back.launch(arrayOf("image/*"))}){vm.updateDraft(d.copy(backPhotoUri=null))}}
+                }
+            }
+        }
+    }
+    if(discardDialog) AlertDialog(
+        onDismissRequest={discardDialog=false},
+        confirmButton={TextButton({discardDialog=false;leaveEditor()}){Text("Не сохранять")}},
+        dismissButton={TextButton({discardDialog=false}){Text("Продолжить редактирование")}},
+        icon={Icon(Icons.Default.Warning,null)},
+        title={Text("Отменить изменения?")},
+        text={Text("Несохранённые изменения будут потеряны.")}
+    )
 }
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable private fun NotFoundScreen(nav:NavHostController){Scaffold(topBar={TopAppBar({Text("Карта не найдена")},navigationIcon={IconButton({nav.popBackStack()}){Icon(Icons.AutoMirrored.Filled.ArrowBack,"Назад")}})}){pad->Box(Modifier.padding(pad).fillMaxSize(),contentAlignment=Alignment.Center){EmptyState(Icons.Default.CreditCardOff,"Карта не найдена","Возможно, она была удалена.")}}}
 
 @Composable private fun Field(value:String,onValue:(String)->Unit,label:String,max:Int,error:String?,keyboard:KeyboardType=KeyboardType.Text,singleLine:Boolean=true,minLines:Int=1){OutlinedTextField(value,onValue,Modifier.fillMaxWidth(),label={Text(label)},singleLine=singleLine,minLines=minLines,isError=error!=null,supportingText={Text(error ?: "${value.length}/$max")},keyboardOptions=KeyboardOptions(keyboardType=keyboard))}
 @Composable private fun SelectField(label:String,value:String,onClick:()->Unit,menu: @Composable ()->Unit){Box(Modifier.clickable(onClick=onClick)){OutlinedTextField(value,{},Modifier.fillMaxWidth(),enabled=false,label={Text(label)},trailingIcon={Icon(Icons.Default.ArrowDropDown,null)},colors=OutlinedTextFieldDefaults.colors(disabledTextColor=MaterialTheme.colorScheme.onSurface,disabledBorderColor=MaterialTheme.colorScheme.outline,disabledLabelColor=MaterialTheme.colorScheme.onSurfaceVariant,disabledTrailingIconColor=MaterialTheme.colorScheme.onSurfaceVariant));menu()}}

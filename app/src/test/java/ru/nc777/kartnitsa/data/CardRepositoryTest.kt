@@ -1,0 +1,81 @@
+package ru.nc777.kartnitsa.data
+
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import ru.nc777.kartnitsa.domain.CardDraft
+
+class CardRepositoryTest {
+    @Test
+    fun `save delete restore and import writes are serialized`() = runTest {
+        val dao = TrackingDao()
+        val repository = CardRepository(dao)
+        val entity = CardEntity(id = 1, name = "A", number = "1")
+
+        listOf(
+            async { repository.save(CardDraft(name = "New", number = "1")) },
+            async { repository.delete(entity) },
+            async { repository.restore(entity) },
+            async { repository.importAll(listOf(entity.copy(id = 2))) },
+        ).awaitAll()
+
+        assertEquals(1, dao.maxConcurrentWrites.get())
+    }
+
+    @Test
+    fun `saving a missing positive ID fails instead of recreating it`() = runTest {
+        val repository = CardRepository(TrackingDao())
+
+        val failure = runCatching {
+            repository.save(CardDraft(id = 99, name = "Missing", number = "1"))
+        }.exceptionOrNull()
+        assertTrue(failure is CardNotFoundException)
+    }
+}
+
+private class TrackingDao : CardDao {
+    private val state = MutableStateFlow<List<CardEntity>>(emptyList())
+    private val activeWrites = AtomicInteger()
+    val maxConcurrentWrites = AtomicInteger()
+
+    override fun observeAll(): Flow<List<CardEntity>> = state
+    override fun observe(id: Long): Flow<CardEntity?> = MutableStateFlow(state.value.firstOrNull { it.id == id })
+    override suspend fun get(id: Long): CardEntity? = state.value.firstOrNull { it.id == id }
+    override suspend fun getAll(): List<CardEntity> = state.value
+
+    override suspend fun upsert(card: CardEntity): Long = trackWrite {
+        val id = if (card.id == 0L) 100L else card.id
+        state.value = state.value.filterNot { it.id == id } + card.copy(id = id)
+        id
+    }
+
+    override suspend fun upsertAll(cards: List<CardEntity>) = trackWrite {
+        state.value = state.value.filterNot { local -> cards.any { it.id == local.id } } + cards
+    }
+
+    override suspend fun delete(card: CardEntity) = trackWrite {
+        state.value = state.value.filterNot { it.id == card.id }
+    }
+
+    override suspend fun importAll(cards: List<CardEntity>) {
+        upsertAll(cards)
+    }
+
+    private suspend fun <T> trackWrite(block: () -> T): T {
+        val active = activeWrites.incrementAndGet()
+        maxConcurrentWrites.updateAndGet { maxOf(it, active) }
+        return try {
+            delay(20)
+            block()
+        } finally {
+            activeWrites.decrementAndGet()
+        }
+    }
+}
