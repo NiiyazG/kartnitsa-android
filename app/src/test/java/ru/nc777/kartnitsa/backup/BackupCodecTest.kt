@@ -53,7 +53,7 @@ class BackupCodecTest {
     @Test
     fun `duplicate and nonpositive IDs are rejected`() {
         val duplicate = validJson(
-            cards = "[${requiredCardFields(id = 1)},${requiredCardFields(id = 1)}]",
+            cards = "[{${requiredCardFields(id = 1)}},{${requiredCardFields(id = 1)}}]",
         ).toByteArray()
         val zero = validJson(cardFields = requiredCardFields(id = 0)).toByteArray()
         val negative = validJson(cardFields = requiredCardFields(id = -1)).toByteArray()
@@ -61,6 +61,23 @@ class BackupCodecTest {
         assertThrows(BackupException::class.java) { codec.decode(duplicate) }
         assertThrows(BackupException::class.java) { codec.decode(zero) }
         assertThrows(BackupException::class.java) { codec.decode(negative) }
+    }
+
+    @Test
+    fun `IDs that can exhaust SQLite autoincrement are rejected`() {
+        val safeBoundary = validJson(
+            cardFields = requiredCardFields(id = BackupCodec.MAX_IMPORT_ID),
+        ).toByteArray()
+        val unsafeBoundary = validJson(
+            cardFields = requiredCardFields(id = BackupCodec.MAX_IMPORT_ID + 1),
+        ).toByteArray()
+        val sqliteMaximum = validJson(
+            cardFields = requiredCardFields(id = Long.MAX_VALUE),
+        ).toByteArray()
+
+        assertEquals(BackupCodec.MAX_IMPORT_ID, codec.decode(safeBoundary).cards.single().id)
+        assertThrows(BackupException::class.java) { codec.decode(unsafeBoundary) }
+        assertThrows(BackupException::class.java) { codec.decode(sqliteMaximum) }
     }
 
     @Test
@@ -107,11 +124,11 @@ class BackupCodecTest {
     private fun requiredCardFields(
         id: Long = 1,
         category: String = "OTHER",
-        color: Long = 0xFF6750A4,
+        color: Long = 0xFF6750A4.toInt().toLong(),
     ) = """"id":$id,"name":"A","organization":null,"category":"$category","number":"ABC","codeFormat":"QR_CODE","note":null,"color":$color,"favorite":false,"createdAt":10,"updatedAt":20"""
 
     private fun validJson(
         cardFields: String = requiredCardFields(),
-        cards: String = "[$cardFields]",
+        cards: String = "[{$cardFields}]",
     ) = """{"version":1,"exportedAt":30,"cards":$cards}"""
 }

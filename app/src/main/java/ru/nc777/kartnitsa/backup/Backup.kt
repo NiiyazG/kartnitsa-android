@@ -85,6 +85,7 @@ class BackupCodec(
         const val VERSION = 1
         const val MAX_BYTES = 2 * 1024 * 1024
         const val MAX_CARDS = 5000
+        const val MAX_IMPORT_ID = 1_000_000_000_000L
     }
 
     fun encode(cards: List<CardEntity>): ByteArray {
@@ -154,8 +155,9 @@ class BackupCodec(
                 favorite = card.favorite,
             ),
         )
-        val opaqueArgb = card.color in 0..0xFFFF_FFFFL && (card.color ushr 24) == 0xFFL
-        if (card.id <= 0 || result.hasErrors || !opaqueArgb || card.createdAt < 0 || card.updatedAt < 0) {
+        val validArgbRange = card.color in Int.MIN_VALUE.toLong()..0xFFFF_FFFFL
+        val opaqueArgb = validArgbRange && ((card.color and 0xFFFF_FFFFL) ushr 24) == 0xFFL
+        if (card.id !in 1..MAX_IMPORT_ID || result.hasErrors || !opaqueArgb || card.createdAt < 0 || card.updatedAt < 0) {
             throw BackupException("Карта ${index + 1}: недопустимые значения")
         }
         if (card.name != card.name.trim() || card.number != card.number.trim() ||
