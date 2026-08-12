@@ -56,6 +56,7 @@ class MainActivity : ComponentActivity() {
 fun KartnitsaApp(vm: MainViewModel = viewModel()) {
     val nav=rememberNavController(); val snackbar=remember { SnackbarHostState() }
     var exportWarning by remember { mutableStateOf(false) }
+    var aboutDialog by remember { mutableStateOf(false) }
     val exportLauncher=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { it?.let(vm::export) }
     val importLauncher=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(vm::import) }
     LaunchedEffect(Unit) {
@@ -69,7 +70,7 @@ fun KartnitsaApp(vm: MainViewModel = viewModel()) {
     Scaffold(snackbarHost={SnackbarHost(snackbar)}) { padding ->
         NavHost(nav,"list",Modifier.padding(padding)) {
             composable("list") { ListScreen(vm, {nav.navigate("detail/$it")}, {nav.navigate("edit/0")},
-                { exportWarning=true }, { importLauncher.launch(arrayOf("application/json","text/json")) }) }
+                { exportWarning=true }, { importLauncher.launch(arrayOf("application/json","text/json")) }, { aboutDialog=true }) }
             composable("detail/{id}") { back -> DetailScreen(back.arguments?.getString("id")?.toLongOrNull() ?: 0,vm,nav) }
             composable("edit/{id}") { back -> EditorScreen(back.arguments?.getString("id")?.toLongOrNull() ?: 0,vm,nav) }
         }
@@ -82,15 +83,25 @@ fun KartnitsaApp(vm: MainViewModel = viewModel()) {
         title={Text("Экспорт содержит чувствительные данные")},
         text={Text("JSON-копия хранится без шифрования и содержит номера карт и заметки. Фотографии и ссылки на них не экспортируются. Храните файл в безопасном месте.")}
     )
+    if(aboutDialog) AlertDialog(
+        onDismissRequest={aboutDialog=false},
+        confirmButton={TextButton({aboutDialog=false}){Text("Закрыть")}},
+        icon={Icon(Icons.Default.Info,null)},
+        title={Text("Картница")},
+        text={Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
+            Text("Офлайн-приложение для хранения дисконтных, бонусных, клубных и других карт.")
+            Text("© 2026 Гарипов Нияз Варисович")
+        }}
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
-@Composable private fun ListScreen(vm:MainViewModel,onOpen:(Long)->Unit,onAdd:()->Unit,onExport:()->Unit,onImport:()->Unit) {
+@Composable private fun ListScreen(vm:MainViewModel,onOpen:(Long)->Unit,onAdd:()->Unit,onExport:()->Unit,onImport:()->Unit,onAbout:()->Unit) {
     val state by vm.listState.collectAsStateWithLifecycle(); var menu by remember { mutableStateOf(false) }; var categories by remember { mutableStateOf(false) }
     Scaffold(
         topBar={TopAppBar(title={Text("Картница",fontWeight=FontWeight.Bold)},actions={
-            IconButton({menu=true}){Icon(Icons.Default.MoreVert,"Резервная копия")}
-            DropdownMenu(menu,{menu=false}) { DropdownMenuItem({Text("Экспортировать JSON")},{menu=false;onExport()},leadingIcon={Icon(Icons.Default.Upload,"Экспорт")}); DropdownMenuItem({Text("Импортировать JSON")},{menu=false;onImport()},leadingIcon={Icon(Icons.Default.Download,"Импорт")}) }
+            IconButton({menu=true}){Icon(Icons.Default.MoreVert,"Меню")}
+            DropdownMenu(menu,{menu=false}) { DropdownMenuItem({Text("Экспортировать JSON")},{menu=false;onExport()},leadingIcon={Icon(Icons.Default.Upload,"Экспорт")}); DropdownMenuItem({Text("Импортировать JSON")},{menu=false;onImport()},leadingIcon={Icon(Icons.Default.Download,"Импорт")}); HorizontalDivider(); DropdownMenuItem({Text("О приложении")},{menu=false;onAbout()},leadingIcon={Icon(Icons.Default.Info,"О приложении")}) }
         })},
         floatingActionButton={ExtendedFloatingActionButton(onClick=onAdd){Icon(Icons.Default.Add,"Добавить карту");Spacer(Modifier.width(8.dp));Text("Добавить")}}
     ){ pad -> Column(Modifier.padding(pad).fillMaxSize()) {
