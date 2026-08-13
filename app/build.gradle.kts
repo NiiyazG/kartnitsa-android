@@ -18,13 +18,18 @@ android {
         versionName = "1.2.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
-        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
     }
     buildTypes {
+        debug {
+            // debug включает x86_64 для тестов на эмуляторе
+            ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+            // Только телефонные архитектуры; x86_64 (эмулятор) в релиз не входит
+            ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
         }
     }
     buildFeatures { compose = true; buildConfig = true }
