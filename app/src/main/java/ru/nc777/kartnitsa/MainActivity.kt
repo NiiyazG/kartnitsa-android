@@ -50,8 +50,17 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import android.app.Activity
+import android.content.Intent
+import android.graphics.BitmapFactory
+import android.nfc.NfcAdapter
+import androidx.compose.runtime.rememberCoroutineScope
+import ru.nc777.kartnitsa.camera.CardScannerActivity
 import ru.nc777.kartnitsa.data.CardEntity
 import ru.nc777.kartnitsa.domain.*
+import ru.nc777.kartnitsa.nfc.NfcMapper
+import ru.nc777.kartnitsa.nfc.NfcReader
+import ru.nc777.kartnitsa.ocr.CardNumberOcr
 import ru.nc777.kartnitsa.ui.*
 import ru.nc777.kartnitsa.ui.theme.KartnitsaTheme
 
@@ -273,15 +282,71 @@ fun KartnitsaApp(vm: MainViewModel = viewModel()) {
             .onSuccess { code->ready?.draft?.let { vm.updateDraft(it.copy(number=code.value,codeFormat=code.format)) };vm.showMessage("Код распознан") }
             .onFailure { vm.showMessage(it.message ?: "Код не распознан") }
     }
-    val takeFront=rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()){success->
+    val scanFront=rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()){result->
         val uri=pendingFrontUri.also { pendingFrontUri=null }
-        if(success && uri!=null && replacePhoto(true,uri)) photoAccess.removePendingCapture(uri)
+        if(result.resultCode==Activity.RESULT_OK && uri!=null && replacePhoto(true,uri)) photoAccess.removePendingCapture(uri)
         else { photoAccess.removePendingCapture(uri);PhotoStorage.deleteOwned(context,uri) }
     }
-    val takeBack=rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()){success->
+    val scanBack=rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()){result->
         val uri=pendingBackUri.also { pendingBackUri=null }
-        if(success && uri!=null && replacePhoto(false,uri)) photoAccess.removePendingCapture(uri)
+        if(result.resultCode==Activity.RESULT_OK && uri!=null && replacePhoto(false,uri)) photoAccess.removePendingCapture(uri)
         else { photoAccess.removePendingCapture(uri);PhotoStorage.deleteOwned(context,uri) }
+    }
+    val scope=rememberCoroutineScope()
+    var ocrTempUri by rememberSaveable { mutableStateOf<String?>(null) }
+    var ocrResult by remember { mutableStateOf<String?>(null) }
+    val ocrScan=rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()){result->
+        val uriString=ocrTempUri.also { ocrTempUri=null }
+        if(result.resultCode==Activity.RESULT_OK && uriString!=null) {
+            scope.launch {
+                val bitmap=runCatching {
+                    context.contentResolver.openInputStream(android.net.Uri.parse(uriString))?.use { BitmapFactory.decodeStream(it) }
+                }.getOrNull()
+                PhotoStorage.deleteOcrUri(context,uriString)
+                if(bitmap==null) { vm.showMessage("Не удалось прочитать снимок"); return@launch }
+                if(!CardNumberOcr.init(context)) { vm.showMessage("Распознавание недоступно"); return@launch }
+                val text=CardNumberOcr.recognize(bitmap)
+                if(text.isNullOrBlank()) vm.showMessage("Номер не распознан. Попробуйте снова.") else ocrResult=text
+            }
+        } else if(uriString!=null) {
+            PhotoStorage.deleteOcrUri(context,uriString)
+        }
+    }
+    fun launchOcr() {
+        runCatching {
+            val uri=PhotoStorage.createOcrUri(context)
+            ocrTempUri=uri.toString()
+            ocrScan.launch(Intent(context,CardScannerActivity::class.java).putExtra(CardScannerActivity.EXTRA_TARGET_URI,uri.toString()))
+        }.onFailure { vm.showMessage("Не удалось запустить камеру") }
+    }
+    val ocrPermission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()){granted->
+        if(granted) launchOcr() else vm.showMessage("Для распознавания требуется разрешение камеры")
+    }
+    fun requestOcr() {
+        if(ContextCompat.checkSelfPermission(context,Manifest.permission.CAMERA)==PackageManager.PERMISSION_GRANTED) launchOcr()
+        else ocrPermission.launch(Manifest.permission.CAMERA)
+    }
+    var nfcReading by remember { mutableStateOf(false) }
+    fun startNfc() {
+        val activity=context as? Activity ?: return
+        val adapter=NfcAdapter.getDefaultAdapter(context)
+        if(adapter==null) { vm.showMessage("Устройство не поддерживает NFC"); return }
+        if(!adapter.isEnabled) { vm.showMessage("Включите NFC в настройках устройства"); return }
+        nfcReading=true
+        adapter.enableReaderMode(activity, { tag ->
+            val mapping=NfcMapper.map(NfcReader.read(tag))
+            activity.runOnUiThread {
+                nfcReading=false
+                runCatching { adapter.disableReaderMode(activity) }
+                if(mapping.isEmpty) vm.showMessage("Не удалось прочитать данные с карты")
+                else { ready?.draft?.let { vm.updateDraft(NfcMapper.applyMapping(it,mapping)) };vm.showMessage("Данные NFC добавлены") }
+            }
+        }, NfcAdapter.FLAG_READER_NFC_A or NfcAdapter.FLAG_READER_NFC_B or NfcAdapter.FLAG_READER_NFC_F or NfcAdapter.FLAG_READER_NFC_V or NfcAdapter.FLAG_READER_SKIP_NDEF_CHECK, null)
+    }
+    DisposableEffect(Unit){
+        onDispose {
+            (context as? Activity)?.let { runCatching { NfcAdapter.getDefaultAdapter(context)?.disableReaderMode(it) } }
+        }
     }
     fun launchCameraAction(action:CameraAction) {
         runCatching {
@@ -293,8 +358,8 @@ fun KartnitsaApp(vm: MainViewModel = viewModel()) {
                     setBeepEnabled(false)
                     setOrientationLocked(false)
                 })
-                CameraAction.FRONT_PHOTO -> PhotoStorage.createUri(context).also { pendingFrontUri=it.toString();check(photoAccess.addPendingCapture(it.toString()));takeFront.launch(it) }
-                CameraAction.BACK_PHOTO -> PhotoStorage.createUri(context).also { pendingBackUri=it.toString();check(photoAccess.addPendingCapture(it.toString()));takeBack.launch(it) }
+                CameraAction.FRONT_PHOTO -> PhotoStorage.createUri(context).also { pendingFrontUri=it.toString();check(photoAccess.addPendingCapture(it.toString()));scanFront.launch(Intent(context,CardScannerActivity::class.java).putExtra(CardScannerActivity.EXTRA_TARGET_URI,it.toString())) }
+                CameraAction.BACK_PHOTO -> PhotoStorage.createUri(context).also { pendingBackUri=it.toString();check(photoAccess.addPendingCapture(it.toString()));scanBack.launch(Intent(context,CardScannerActivity::class.java).putExtra(CardScannerActivity.EXTRA_TARGET_URI,it.toString())) }
             }
         }.onFailure {
             when(action) {
@@ -332,6 +397,8 @@ fun KartnitsaApp(vm: MainViewModel = viewModel()) {
                     item{SelectField("Категория",d.category.title,{categoryMenu=true}){DropdownMenu(categoryMenu,{categoryMenu=false}){CardCategory.entries.forEach{c->DropdownMenuItem({Text(c.title)},{vm.updateDraft(d.copy(category=c));categoryMenu=false})}}}}
                     item{SelectField("Формат кода",d.codeFormat.title,{formatMenu=true}){DropdownMenu(formatMenu,{formatMenu=false}){CodeFormat.entries.forEach{f->DropdownMenuItem({Text(f.title)},{vm.updateDraft(d.copy(codeFormat=f));formatMenu=false})}}}}
                     item{OutlinedButton({requestCamera(CameraAction.SCAN)},Modifier.fillMaxWidth().heightIn(min=48.dp)){Icon(Icons.Default.QrCodeScanner,"Сканировать код");Spacer(Modifier.width(8.dp));Text("Сканировать штрихкод или QR")}}
+                    item{OutlinedButton(::startNfc,Modifier.fillMaxWidth().heightIn(min=48.dp)){Icon(Icons.Default.Nfc,"Считать по NFC");Spacer(Modifier.width(8.dp));Text("Считать по NFC")}}
+                    item{OutlinedButton(::requestOcr,Modifier.fillMaxWidth().heightIn(min=48.dp)){Icon(Icons.Default.DocumentScanner,"Распознать номер");Spacer(Modifier.width(8.dp));Text("Распознать номер (OCR)")}}
                     item{Field(d.number,{vm.updateDraft(d.copy(number=it))},"Номер карты *",128,errors.numberError,if(d.codeFormat==CodeFormat.EAN_13)KeyboardType.Number else KeyboardType.Text)}
                     item{Field(d.note,{vm.updateDraft(d.copy(note=it))},"Заметка",1000,errors.noteError,singleLine=false,minLines=3)}
                     item {
@@ -380,6 +447,22 @@ fun KartnitsaApp(vm: MainViewModel = viewModel()) {
         icon={Icon(Icons.Default.Warning,null)},
         title={Text("Отменить изменения?")},
         text={Text("Несохранённые изменения будут потеряны.")}
+    )
+    ocrResult?.let { recognized ->
+        AlertDialog(
+            onDismissRequest={ocrResult=null},
+            confirmButton={TextButton({ready?.draft?.let { vm.updateDraft(it.copy(number=recognized.trim())) };ocrResult=null;vm.showMessage("Номер вставлен")}){Text("Вставить")}},
+            dismissButton={TextButton({ocrResult=null}){Text("Отмена")}},
+            icon={Icon(Icons.Default.DocumentScanner,null)},
+            title={Text("Распознанный номер")},
+            text={OutlinedTextField(recognized,{ocrResult=it},Modifier.fillMaxWidth(),singleLine=true,label={Text("Номер карты")})}
+        )
+    }
+    if(nfcReading) AlertDialog(
+        onDismissRequest={},
+        confirmButton={TextButton({nfcReading=false;(context as? Activity)?.let { runCatching { NfcAdapter.getDefaultAdapter(context)?.disableReaderMode(it) } }}){Text("Отмена")}},
+        title={Text("Считывание NFC")},
+        text={Text("Приложите карту к задней панели телефона…")}
     )
 }
 

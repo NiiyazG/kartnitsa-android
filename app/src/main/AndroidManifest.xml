@@ -1,7 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.NFC" />
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
+    <uses-feature android:name="android.hardware.nfc" android:required="false" />
     <application
         android:name=".KartnitsaApplication"
         android:allowBackup="false"
@@ -24,6 +26,9 @@
             android:name=".ScannerActivity"
             android:exported="false"
             android:theme="@style/zxing_CaptureTheme" />
+        <activity
+            android:name=".camera.CardScannerActivity"
+            android:exported="false" />
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

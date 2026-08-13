@@ -32,4 +32,21 @@ object PhotoStorage {
     fun deleteName(context: Context, name: String) {
         if (name.matches(Regex("card-[0-9a-f-]+\\.jpg"))) File(File(context.filesDir, DIRECTORY), name).delete()
     }
+
+    // --- Временные файлы для OCR (cacheDir, не участвуют в жизненном цикле фото карты) ---
+    fun createOcrUri(context: Context): Uri {
+        val directory = File(context.cacheDir, "ocr").apply { check(mkdirs() || isDirectory) }
+        val file = File(directory, "ocr-${UUID.randomUUID()}.jpg")
+        check(file.createNewFile()) { "Не удалось подготовить файл распознавания" }
+        return FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+    }
+
+    fun deleteOcrUri(context: Context, uriValue: String?) {
+        if (uriValue == null) return
+        val uri = Uri.parse(uriValue)
+        if (uri.authority != "${context.packageName}.fileprovider") return
+        val name = uri.lastPathSegment?.substringAfterLast('/') ?: return
+        if (!name.matches(Regex("ocr-[0-9a-f-]+\\.jpg"))) return
+        File(File(context.cacheDir, "ocr"), name).delete()
+    }
 }

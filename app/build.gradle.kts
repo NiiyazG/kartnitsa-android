@@ -14,10 +14,11 @@ android {
         applicationId = "ru.nc777.kartnitsa"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.1.1"
+        versionCode = 4
+        versionName = "1.2.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
     }
     buildTypes {
         release {
@@ -27,7 +28,10 @@ android {
         }
     }
     buildFeatures { compose = true; buildConfig = true }
-    packaging { resources.excludes += "/META-INF/{AL2.0,LGPL2.1}" }
+    packaging {
+        resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        jniLibs.pickFirsts += "**/*.so"
+    }
     lint { abortOnError = true; checkReleaseBuilds = true }
     testOptions { unitTests.isIncludeAndroidResources = true }
     compileOptions {
@@ -60,6 +64,15 @@ dependencies {
     implementation("com.google.zxing:core:3.5.3")
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
     implementation("io.coil-kt:coil-compose:2.7.0")
+    // Встроенная камера с детекцией границ карточки
+    implementation("androidx.camera:camera-core:1.3.4")
+    implementation("androidx.camera:camera-camera2:1.3.4")
+    implementation("androidx.camera:camera-lifecycle:1.3.4")
+    implementation("androidx.camera:camera-view:1.3.4")
+    // OpenCV — поиск контура карточки и перспективная коррекция
+    implementation("com.quickbirdstudios:opencv:4.5.3.0")
+    // Tesseract — офлайн-распознавание номера карты (OCR)
+    implementation("com.github.adaptech-cz.Tesseract4Android:tesseract4android-openmp:4.8.0")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
